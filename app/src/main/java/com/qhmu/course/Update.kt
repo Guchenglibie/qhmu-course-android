@@ -9,7 +9,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -17,38 +16,40 @@ data class UpdateInfo(val version: String, val downloadUrl: String)
 
 object Update {
     private const val LATEST_RELEASE_URL =
-        "https://api.github.com/repos/Guchenglibie/qhmu-course-android/releases/latest"
+        "https://github.com/Guchenglibie/qhmu-course-android/releases/latest"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    /** 返回比当前版本新的更新信息，没有则 null。网络失败抛异常。 */
+    private val noRedirectClient = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    /**
+     * 返回比当前版本新的更新信息，没有则 null。网络失败抛异常（不冒充“已是最新”）。
+     * 不走 GitHub API（未认证限流，移动网络共享出口 IP 容易被限），
+     * 改看 releases/latest 的重定向地址解析版本号。
+     */
     suspend fun check(currentVersion: String): UpdateInfo? = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(LATEST_RELEASE_URL)
-            .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "qhmu-course-android")
             .build()
-        val body = client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@withContext null
-            response.body?.string() ?: return@withContext null
+        val location = noRedirectClient.newCall(request).execute().use { response ->
+            response.header("Location")
+                ?: throw EduException("检查更新失败（${response.code}）")
         }
-        val json = JSONObject(body)
-        val tag = json.optString("tag_name").removePrefix("v")
-        if (tag.isBlank() || !isNewer(tag, currentVersion)) return@withContext null
-        val assets = json.optJSONArray("assets") ?: return@withContext null
-        var apkUrl: String? = null
-        for (i in 0 until assets.length()) {
-            val asset = assets.getJSONObject(i)
-            val name = asset.optString("name")
-            if (name.endsWith(".apk", ignoreCase = true)) {
-                apkUrl = asset.optString("browser_download_url")
-                break
-            }
-        }
-        if (apkUrl.isNullOrBlank()) null else UpdateInfo(tag, apkUrl)
+        val tag = location.substringAfterLast("/tag/v", "")
+            .substringBefore("?").trim()
+        if (tag.isBlank()) throw EduException("检查更新失败，无法解析版本号")
+        if (!isNewer(tag, currentVersion)) return@withContext null
+        UpdateInfo(
+            tag,
+            "https://github.com/Guchenglibie/qhmu-course-android/releases/download/v$tag/QHMCourse.apk"
+        )
     }
 
     fun isNewer(remote: String, current: String): Boolean {
