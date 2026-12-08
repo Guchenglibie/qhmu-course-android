@@ -9,6 +9,7 @@ val keystorePassword: String? = System.getenv("KEYSTORE_PASSWORD")
 val keyAlias: String? = System.getenv("KEY_ALIAS")
 val keyPassword: String? = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotEmpty() } ?: keystorePassword
 val hasReleaseKeystore = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
+println("DIAG keystorePath=${keystorePath?.length} storePw=${keystorePassword?.length} alias=${keyAlias?.length} keyPw=${keyPassword?.length} hasKs=$hasReleaseKeystore")
 
 android {
     namespace = "com.qhmu.course"
