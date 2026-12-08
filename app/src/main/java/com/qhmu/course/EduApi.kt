@@ -1,0 +1,268 @@
+package com.qhmu.course
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.FormBody
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.security.KeyFactory
+import java.security.spec.X509EncodedKeySpec
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Base64
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+
+class EduException(message: String) : Exception(message)
+
+private class MemoryCookieJar : CookieJar {
+    private val store = ArrayList<Cookie>()
+
+    @Synchronized
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        for (cookie in cookies) {
+            store.removeAll { it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path }
+            store.add(cookie)
+        }
+    }
+
+    @Synchronized
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        val now = System.currentTimeMillis()
+        store.removeAll { it.expiresAt < now }
+        return store.filter { it.matches(url) }
+    }
+}
+
+object EduApi {
+    private const val UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+    private const val LOGIN_URL =
+        "https://cas.qhmu.edu.cn/cas/login?service=https://jwxt.qhmu.edu.cn/eams/homeExt.action"
+    private const val PUBLIC_KEY_URL = "https://cas.qhmu.edu.cn/cas/jwt/publicKey"
+    private const val COURSE_TABLE_PAGE = "https://jwxt.qhmu.edu.cn/eams/courseTableForStd.action"
+    private const val COURSE_TABLE_ACTION =
+        "https://jwxt.qhmu.edu.cn/eams/courseTableForStd!courseTable.action"
+
+    private fun newClient(): OkHttpClient = OkHttpClient.Builder()
+        .cookieJar(MemoryCookieJar())
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private fun get(client: OkHttpClient, url: String): Pair<String, String> {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", UA)
+            .build()
+        client.newCall(request).execute().use { response ->
+            val body = response.body?.string() ?: ""
+            return body to response.request.url.toString()
+        }
+    }
+
+    private fun encryptPassword(password: String, pem: String): String {
+        val base64 = pem
+            .replace("-----BEGIN PUBLIC KEY-----", "")
+            .replace("-----END PUBLIC KEY-----", "")
+            .replace("\\s".toRegex(), "")
+        val keyBytes = Base64.getDecoder().decode(base64)
+        val publicKey = KeyFactory.getInstance("RSA")
+            .generatePublic(X509EncodedKeySpec(keyBytes))
+        val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, publicKey)
+        val encrypted = cipher.doFinal(password.toByteArray(Charsets.UTF_8))
+        return "__RSA__" + Base64.getEncoder().encodeToString(encrypted)
+    }
+
+    /** 登录统一认证并拉取本学期课表。失败抛 EduException（中文提示）。 */
+    suspend fun loginAndFetch(username: String, password: String): KBDoc =
+        withContext(Dispatchers.IO) {
+            val client = newClient()
+
+            val (loginPage, _) = get(client, LOGIN_URL)
+            val execution = Regex("""name="execution"\s+value="([^"]+)"""")
+                .find(loginPage)?.groupValues?.get(1)
+                ?: throw EduException("登录页打开失败，请检查网络后重试")
+
+            val (pem, _) = get(client, PUBLIC_KEY_URL)
+            val encryptedPassword = try {
+                encryptPassword(password, pem)
+            } catch (e: Exception) {
+                throw EduException("密码加密失败，请重试")
+            }
+
+            val form = FormBody.Builder()
+                .add("username", username)
+                .add("password", encryptedPassword)
+                .add("captcha", "")
+                .add("currentMenu", "1")
+                .add("failN", "-1")
+                .add("mfaState", "")
+                .add("execution", execution)
+                .add("_eventId", "submit")
+                .add("geolocation", "")
+                .add("fpVisitorId", "")
+                .build()
+            val loginRequest = Request.Builder()
+                .url(LOGIN_URL)
+                .header("User-Agent", UA)
+                .post(form)
+                .build()
+            val finalUrl = client.newCall(loginRequest).execute().use { response ->
+                response.body?.string()
+                response.request.url.toString()
+            }
+            if (finalUrl.contains("cas/login")) {
+                throw EduException("登录失败：学号或密码不对，或失败次数过多需要验证码（请先在浏览器登录一次再回来）")
+            }
+
+            val (tablePage, _) = get(client, COURSE_TABLE_PAGE)
+            val semesterId = Regex("""semesterCalendar\(\{[^}]*value:"(\d+)"""")
+                .find(tablePage)?.groupValues?.get(1)
+                ?: throw EduException("没找到学期信息，教务系统可能改版了")
+            val ids = Regex("""addInput\(form,"ids","(\d+)"\)""")
+                .find(tablePage)?.groupValues?.get(1)
+                ?: throw EduException("没找到学生信息，教务系统可能改版了")
+
+            val (calendarPage, _) = get(
+                client,
+                "https://jwxt.qhmu.edu.cn/eams/schoolCalendar!search.action?semester.id=$semesterId"
+            )
+            val semesterMatch = Regex("""(\d{4}-\d{4})\s+(\d)\s*</td>""").find(calendarPage)
+            val semester = semesterMatch?.let {
+                "${it.groupValues[1]}-${it.groupValues[2]}"
+            }
+            val datesMatch = Regex(
+                """([A-Z][a-z]{2} \d{1,2}, \d{4})~([A-Z][a-z]{2} \d{1,2}, \d{4})\s*\((\d+)\)"""
+            ).find(calendarPage) ?: throw EduException("没找到校历信息，教务系统可能改版了")
+            val dateFormat = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+            val startDate = LocalDate.parse(datesMatch.groupValues[1], dateFormat)
+            val totalWeeks = datesMatch.groupValues[3].toIntOrNull() ?: 20
+
+            val tableForm = FormBody.Builder()
+                .add("ignoreHead", "1")
+                .add("setting.kind", "std")
+                .add("startWeek", "")
+                .add("semester.id", semesterId)
+                .add("ids", ids)
+                .build()
+            val tableRequest = Request.Builder()
+                .url(COURSE_TABLE_ACTION)
+                .header("User-Agent", UA)
+                .header("Referer", COURSE_TABLE_PAGE)
+                .post(tableForm)
+                .build()
+            val tableHtml = client.newCall(tableRequest).execute().use { response ->
+                response.body?.string() ?: ""
+            }
+
+            val entries = parseTimetable(tableHtml)
+            if (entries.isEmpty()) {
+                throw EduException("课表是空的，可能本学期还没排课")
+            }
+            KBDoc(
+                semester = semester,
+                week1Monday = startDate.toString(),
+                totalWeeks = totalWeeks,
+                fetched = LocalDate.now(ShanghaiZone).toString(),
+                entries = entries
+            )
+        }
+
+    private data class Person(val id: String, val name: String, val lab: Boolean)
+
+    private fun parsePeople(segment: String): List<Person> =
+        Regex("""\{id:(\d+),name:"([^"]+)",lab:(true|false)""")
+            .findAll(segment)
+            .map { Person(it.groupValues[1], it.groupValues[2], it.groupValues[3] == "true") }
+            .toList()
+
+    private fun parseTimetable(html: String): List<KBEntry> {
+        val blocks = html.split("var teachers =")
+        if (blocks.size < 2) return emptyList()
+
+        val courseNameRegex = Regex("""courseName \+= "([^"]*)";""")
+        val activityRegex = Regex(
+            """new TaskActivity\(actTeacherId\.join\(','\),actTeacherName\.join\(','\),"([^"]*)",courseName\+"[^"]*","[^"]*","([^"]*)","([01]{53})""""
+        )
+        val placementRegex = Regex("""index =(\d+)\*unitCount\+(\d+);""")
+
+        // key -> entry（weeks 可变累积）
+        class MutableEntry(
+            val course: String,
+            val code: String?,
+            val teachers: List<String>,
+            val room: String,
+            val weekday: Int,
+            val units: List<Int>,
+            val weeks: MutableSet<Int>
+        )
+
+        val merged = LinkedHashMap<String, MutableEntry>()
+
+        for (block in blocks.drop(1)) {
+            val course = courseNameRegex.find(block)?.groupValues?.get(1) ?: continue
+            val activity = activityRegex.find(block) ?: continue
+            val code = activity.groupValues[1].ifBlank { null }
+            val room = activity.groupValues[2]
+            val bitmap = activity.groupValues[3]
+            val weeks = bitmap.indices.filter { bitmap[it] == '1' }
+
+            val actTeachersIndex = block.indexOf("var actTeachers")
+            val teachersSegment =
+                if (actTeachersIndex >= 0) block.substring(0, actTeachersIndex) else block
+            val actSegment =
+                if (actTeachersIndex >= 0) block.substring(actTeachersIndex) else ""
+            val teachers = parsePeople(teachersSegment)
+            val teacherIds = teachers.map { it.id }.toSet()
+            val actTeachers = parsePeople(actSegment)
+                .filter { !(it.lab && it.id !in teacherIds) }
+            val teacherNames = (if (actTeachers.isNotEmpty()) actTeachers else teachers)
+                .map { it.name }
+                .distinct()
+
+            val placements = HashMap<Int, MutableSet<Int>>()
+            for (match in placementRegex.findAll(block)) {
+                val weekday = match.groupValues[1].toIntOrNull() ?: continue
+                val unit = match.groupValues[2].toIntOrNull() ?: continue
+                placements.getOrPut(weekday) { mutableSetOf() }.add(unit)
+            }
+
+            for ((weekday, unitsSet) in placements) {
+                val units = unitsSet.sorted()
+                val key = listOf(
+                    course, code ?: "", teacherNames.joinToString(","), room,
+                    weekday.toString(), units.joinToString(",")
+                ).joinToString("|")
+                val existing = merged[key]
+                if (existing != null) {
+                    existing.weeks.addAll(weeks)
+                } else {
+                    merged[key] = MutableEntry(
+                        course, code, teacherNames, room, weekday, units,
+                        weeks.toMutableSet()
+                    )
+                }
+            }
+        }
+
+        return merged.values.map {
+            KBEntry(
+                course = it.course,
+                code = it.code,
+                teachers = it.teachers,
+                room = it.room,
+                weekday = it.weekday,
+                units = it.units,
+                weeks = it.weeks.sorted()
+            )
+        }.sortedWith(compareBy({ it.weekday }, { it.firstUnit }, { it.course }))
+    }
+}

@@ -1,0 +1,199 @@
+package com.qhmu.course.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.qhmu.course.ShanghaiZone
+import java.time.Instant
+import java.time.format.DateTimeFormatter
+
+@Composable
+fun SettingsScreen(state: AppState, onCheckUpdate: () -> Unit) {
+    val context = LocalContext.current
+    var username by remember { mutableStateOf(state.store.username) }
+    var password by remember { mutableStateOf("") }
+
+    val versionText = remember {
+        try {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            val code = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION") info.versionCode.toLong()
+            }
+            "${info.versionName} ($code)"
+        } catch (e: Exception) {
+            "—"
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp)
+            .padding(top = 28.dp, bottom = 110.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("设置", color = TextPrimary, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
+
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Text("教务登录", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = it },
+                label = { Text("学号") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("统一认证密码") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(
+                onClick = { state.login(username.trim(), password) },
+                enabled = !state.busy && username.isNotBlank() && password.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (state.busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.height(18.dp),
+                        color = Color.White,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.height(0.dp))
+                    Text("  拉取中…")
+                } else {
+                    Text("登录并拉取课表")
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                "密码只保存在本机（加密存储），用于自动刷新课表；登录直连学校统一认证，不经过任何第三方服务器。",
+                color = TextTertiary,
+                fontSize = 12.sp
+            )
+        }
+
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Text("课表数据", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(10.dp))
+            val doc = state.doc
+            StatusRow("学期", doc?.semester ?: "—")
+            StatusRow("上次更新", formatLastFetch(state.lastFetchEpoch))
+            StatusRow("课程条目", doc?.let { "${it.entries.size} 条" } ?: "—")
+            StatusRow("登录状态", if (state.loggedIn) "已保存凭证" else "未登录")
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(
+                onClick = { state.refresh() },
+                enabled = !state.busy && state.loggedIn,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (state.busy) "刷新中…" else "立即刷新课表")
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                "打开 app 时若距上次拉取超过 6 小时或已跨天，会在后台自动刷新；失败保留旧课表。",
+                color = TextTertiary,
+                fontSize = 12.sp
+            )
+            if (state.loggedIn) {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { state.logout() },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("退出登录（清除凭证和课表缓存）") }
+            }
+        }
+
+        state.errorMessage?.let {
+            Text(it, color = Color(0xFFFF9F43), fontSize = 13.sp)
+        }
+
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Text("关于", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(10.dp))
+            StatusRow("版本", versionText)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("仓库", color = TextSecondary, fontSize = 14.sp)
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    val intent = Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://github.com/Guchenglibie/qhmu-course-android")
+                    )
+                    context.startActivity(intent)
+                }) {
+                    Text("github.com/Guchenglibie/qhmu-course-android", fontSize = 13.sp)
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onCheckUpdate,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("检查更新") }
+        }
+    }
+}
+
+@Composable
+private fun StatusRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = TextSecondary, fontSize = 14.sp)
+        Spacer(modifier = Modifier.weight(1f))
+        Text(value, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+private fun formatLastFetch(epochMillis: Long): String {
+    if (epochMillis <= 0L) return "从未拉取"
+    val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+    return Instant.ofEpochMilli(epochMillis).atZone(ShanghaiZone).format(formatter)
+}

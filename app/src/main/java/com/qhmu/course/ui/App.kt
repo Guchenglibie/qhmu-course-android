@@ -1,0 +1,320 @@
+package com.qhmu.course.ui
+
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.qhmu.course.EduApi
+import com.qhmu.course.EduException
+import com.qhmu.course.KBDoc
+import com.qhmu.course.Store
+import com.qhmu.course.Update
+import com.qhmu.course.UpdateInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+class AppState(context: Context) {
+    val store = Store(context)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    var doc by mutableStateOf<KBDoc?>(store.cachedDoc)
+    var busy by mutableStateOf(false)
+    var errorMessage by mutableStateOf<String?>(null)
+    var notice by mutableStateOf<String?>(null)
+    var lastFetchEpoch by mutableStateOf(store.lastFetchEpoch)
+
+    val loggedIn: Boolean get() = store.hasCredentials()
+
+    /** 用保存的凭证重新登录拉取；失败保留旧数据并提示。 */
+    fun refresh(silent: Boolean = false) {
+        if (busy) return
+        val username = store.username
+        val password = store.savedPassword()
+        if (username.isBlank() || password == null) {
+            if (!silent) errorMessage = "还没有保存登录信息，请先在设置里登录"
+            return
+        }
+        busy = true
+        scope.launch {
+            try {
+                val fresh = EduApi.loginAndFetch(username, password)
+                doc = fresh
+                store.cachedDoc = fresh
+                val now = System.currentTimeMillis()
+                store.lastFetchEpoch = now
+                lastFetchEpoch = now
+                errorMessage = null
+                if (!silent) notice = "课表已更新"
+            } catch (e: EduException) {
+                errorMessage = if (doc != null) {
+                    "刷新失败，已保留旧课表：${e.message}"
+                } else {
+                    e.message
+                }
+            } catch (e: Exception) {
+                errorMessage = if (doc != null) {
+                    "刷新失败，已保留旧课表，请检查网络"
+                } else {
+                    "拉取失败，请检查网络后重试"
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun login(username: String, password: String) {
+        if (busy) return
+        busy = true
+        errorMessage = null
+        scope.launch {
+            try {
+                val fresh = EduApi.loginAndFetch(username, password)
+                store.username = username
+                store.savePassword(password)
+                doc = fresh
+                store.cachedDoc = fresh
+                val now = System.currentTimeMillis()
+                store.lastFetchEpoch = now
+                lastFetchEpoch = now
+                notice = "登录成功，课表已更新"
+            } catch (e: EduException) {
+                errorMessage = e.message
+            } catch (e: Exception) {
+                errorMessage = "拉取失败，请检查网络后重试"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun logout() {
+        store.clearAll()
+        doc = null
+        lastFetchEpoch = 0L
+        errorMessage = null
+        notice = "已退出登录"
+    }
+
+    /** 打开 app 时：有凭证且超过 6 小时或跨天，后台自动刷新（先显示缓存）。 */
+    fun autoRefreshIfNeeded() {
+        if (store.shouldAutoRefresh()) {
+            refresh(silent = true)
+        }
+    }
+}
+
+private data class TabItem(val label: String, val icon: ImageVector)
+
+@Composable
+fun App() {
+    val context = LocalContext.current
+    val state = remember { AppState(context) }
+    var tab by remember { mutableIntStateOf(0) }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateProgress by remember { mutableStateOf<Float?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
+
+    val versionName = remember {
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.1"
+        } catch (e: Exception) {
+            "1.0.1"
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        state.autoRefreshIfNeeded()
+        try {
+            updateInfo = Update.check(versionName)
+        } catch (e: Exception) {
+            // 静默检查失败不打扰
+        }
+    }
+
+    GlassBackground {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.weight(1f)) {
+                    when (tab) {
+                        0 -> TodayScreen(state) { tab = 2 }
+                        1 -> WeekScreen(state)
+                        else -> SettingsScreen(
+                            state = state,
+                            onCheckUpdate = {
+                                scope.launch {
+                                    try {
+                                        val info = Update.check(versionName)
+                                        if (info != null) {
+                                            updateInfo = info
+                                        } else {
+                                            state.notice = "已经是最新版本"
+                                        }
+                                    } catch (e: Exception) {
+                                        state.errorMessage = "检查更新失败，请检查网络"
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            // 底部悬浮玻璃胶囊导航（图标+文字横排）
+            val tabs = listOf(
+                TabItem("今日", Icons.Filled.Home),
+                TabItem("周课表", Icons.Filled.DateRange),
+                TabItem("设置", Icons.Filled.Settings)
+            )
+            val pillShape = RoundedCornerShape(99.dp)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 28.dp, vertical = 18.dp)
+                    .clip(pillShape)
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .border(1.dp, Color.White.copy(alpha = 0.20f), pillShape)
+                    .padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                tabs.forEachIndexed { index, item ->
+                    val selected = tab == index
+                    Row(
+                        modifier = Modifier
+                            .clip(pillShape)
+                            .background(
+                                if (selected) Color.White.copy(alpha = 0.20f)
+                                else Color.Transparent
+                            )
+                            .clickable { tab = index }
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = item.label,
+                            tint = if (selected) Color(0xFF4DA3FF) else TextPrimary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = item.label,
+                            color = if (selected) Color(0xFF4DA3FF) else TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    state.notice?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { state.notice = null },
+            title = { Text("提示") },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = { state.notice = null }) { Text("好") }
+            }
+        )
+    }
+
+    updateInfo?.let { info ->
+        AlertDialog(
+            onDismissRequest = { if (updateProgress == null) updateInfo = null },
+            title = { Text("发现新版本 ${info.version}") },
+            text = {
+                Column {
+                    Text("当前版本 $versionName，是否下载更新？")
+                    val progress = updateProgress
+                    if (progress != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text("下载中 ${(progress * 100).toInt()}%")
+                    }
+                    updateError?.let {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(it, color = Color(0xFFFF9F43))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = updateProgress == null,
+                    onClick = {
+                        if (!Update.canInstall(context)) {
+                            updateError = "请先允许本应用安装未知应用，授权后回来再点下载"
+                            Update.openInstallPermissionSettings(context)
+                            return@Button
+                        }
+                        updateError = null
+                        updateProgress = 0f
+                        scope.launch {
+                            try {
+                                val file = Update.downloadApk(context, info.downloadUrl) { p ->
+                                    updateProgress = p
+                                }
+                                updateProgress = null
+                                updateInfo = null
+                                Update.installApk(context, file)
+                            } catch (e: Exception) {
+                                updateProgress = null
+                                updateError = e.message ?: "下载失败，请重试"
+                            }
+                        }
+                    }
+                ) { Text("下载并安装") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = updateProgress == null,
+                    onClick = { updateInfo = null }
+                ) { Text("稍后") }
+            }
+        )
+    }
+}
