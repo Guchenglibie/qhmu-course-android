@@ -181,6 +181,10 @@ fun SettingsScreen(state: AppState, onCheckUpdate: () -> Unit) {
                     Text("登录并拉取课表")
                 }
             }
+            state.errorMessage?.let {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(it, color = Color(0xFFFF9F43), fontSize = 13.sp)
+            }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 "密码只保存在本机（加密存储），用于自动刷新课表；登录直连学校统一认证，不经过任何第三方服务器。",
@@ -218,10 +222,6 @@ fun SettingsScreen(state: AppState, onCheckUpdate: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("退出登录（清除凭证和课表缓存）") }
             }
-        }
-
-        state.errorMessage?.let {
-            Text(it, color = Color(0xFFFF9F43), fontSize = 13.sp)
         }
 
         GlassCard(modifier = Modifier.fillMaxWidth()) {

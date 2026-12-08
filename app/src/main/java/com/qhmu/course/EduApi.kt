@@ -265,9 +265,14 @@ object EduApi {
      * 验证码错误 / 明确要求验证码（isCaptchaShow、failN>=3）/ 疑似密码错误。
      */
     private fun captchaOrLoginError(html: String, captchaSupplied: Boolean): EduException {
-        val captchaWrong = listOf("验证码错误", "验证码不正确", "验证码输入错误")
-            .any { html.contains(it) } ||
-            Regex("""captcha[^<]{0,40}(error|错误)""", RegexOption.IGNORE_CASE).containsMatchIn(html)
+        // 先剥掉脚本，避免页面 JS 里的文案误判；再提取服务端给出的错误原因。
+        val text = html
+            .replace(Regex("""(?s)<script.*?</script>"""), " ")
+            .replace(Regex("""<[^>]+>"""), " ")
+        val serverMsg = Regex(
+            """(用户名或密码错误|学号或密码错误|密码错误|账号不存在|用户不存在|验证码错误|验证码不正确|验证码已过期|账号已被锁定|登录失败[^，。]{0,20})"""
+        ).find(text)?.groupValues?.get(1)
+        val captchaWrong = serverMsg != null && serverMsg.contains("验证码")
         if (captchaWrong) {
             return CaptchaRequiredException("验证码错误，请重新输入")
         }
@@ -276,19 +281,20 @@ object EduApi {
             ?.groupValues?.get(1)?.toIntOrNull()
             ?: Regex("""failN["']?\s*[:=]\s*["']?(-?\d+)""").find(html)
                 ?.groupValues?.get(1)?.toIntOrNull()
+        val reason = serverMsg ?: "学号或密码不对"
         return when {
             captchaShown || (failN != null && failN >= 3) ->
                 CaptchaRequiredException(
                     if (captchaSupplied) {
-                        "登录失败：学号或密码不对，请输入新的验证码后重试"
+                        "登录失败：$reason，请输入新的验证码后重试"
                     } else {
                         "登录失败次数较多，请输入验证码后重试"
                     }
                 )
             captchaSupplied ->
-                CaptchaRequiredException("登录失败：学号或密码不对，请输入新的验证码后重试")
+                CaptchaRequiredException("登录失败：$reason，请输入新的验证码后重试")
             else ->
-                CaptchaRequiredException("登录失败：学号或密码不对。如已多次失败，请输入验证码后重试")
+                CaptchaRequiredException("登录失败：$reason。如已多次失败，请输入验证码后重试")
         }
     }
 
