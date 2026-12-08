@@ -30,8 +30,8 @@ android {
             create("release") {
                 storeFile = file(keystorePath!!)
                 storePassword = keystorePassword
-                this.keyAlias = keyAlias
-                this.keyPassword = keyPassword
+                setKeyAlias(keyAlias)
+                setKeyPassword(keyPassword)
             }
         }
     }
