@@ -71,6 +71,15 @@ class AppState(context: Context) {
 
     val loggedIn: Boolean get() = store.hasCredentials()
 
+    /** 高级设置里填的课表数据地址；非空时刷新走它，不登录教务。 */
+    var dataUrl by mutableStateOf(store.dataUrl)
+
+    fun saveDataUrl(url: String) {
+        dataUrl = url.trim()
+        store.dataUrl = dataUrl
+        if (dataUrl.isNotBlank()) refresh()
+    }
+
     /** 拉/换一张验证码图片（与登录共用 EduApi 会话）。 */
     fun refreshCaptcha() {
         if (captchaLoading) return
@@ -93,14 +102,19 @@ class AppState(context: Context) {
         if (busy) return
         val username = store.username
         val password = store.savedPassword()
-        if (username.isBlank() || password == null) {
+        val url = dataUrl
+        if (url.isBlank() && (username.isBlank() || password == null)) {
             if (!silent) errorMessage = "还没有保存登录信息，请先在设置里登录"
             return
         }
         busy = true
         scope.launch {
             try {
-                val fresh = EduApi.loginAndFetch(username, password)
+                val fresh = if (url.isNotBlank()) {
+                    EduApi.fetchFromUrl(url)
+                } else {
+                    EduApi.loginAndFetch(username, password!!)
+                }
                 doc = fresh
                 store.cachedDoc = fresh
                 val now = System.currentTimeMillis()

@@ -53,6 +53,10 @@ fun SettingsScreen(state: AppState, onCheckUpdate: () -> Unit) {
     var username by remember { mutableStateOf(state.store.username) }
     var password by remember { mutableStateOf("") }
     var captchaText by remember { mutableStateOf("") }
+    // 高级设置隐藏入口：连点版本号 5 次；已填数据地址时常显。
+    var versionTaps by remember { mutableStateOf(0) }
+    val showAdvanced = versionTaps >= 5 || state.dataUrl.isNotBlank()
+    var dataUrlText by remember(state.dataUrl) { mutableStateOf(state.dataUrl) }
     val captchaBitmap = remember(state.captchaImage) {
         state.captchaImage?.let { bytes ->
             try {
@@ -204,7 +208,7 @@ fun SettingsScreen(state: AppState, onCheckUpdate: () -> Unit) {
             Spacer(modifier = Modifier.height(12.dp))
             Button(
                 onClick = { state.refresh() },
-                enabled = !state.busy && state.loggedIn,
+                enabled = !state.busy && (state.loggedIn || state.dataUrl.isNotBlank()),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(if (state.busy) "刷新中…" else "立即刷新课表")
@@ -227,7 +231,9 @@ fun SettingsScreen(state: AppState, onCheckUpdate: () -> Unit) {
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Text("关于", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(10.dp))
-            StatusRow("版本", versionText)
+            Box(modifier = Modifier.clickable { versionTaps++ }) {
+                StatusRow("版本", versionText)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -249,6 +255,33 @@ fun SettingsScreen(state: AppState, onCheckUpdate: () -> Unit) {
                 onClick = onCheckUpdate,
                 modifier = Modifier.fillMaxWidth()
             ) { Text("检查更新") }
+        }
+
+        if (showAdvanced) {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Text("高级设置", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = dataUrlText,
+                    onValueChange = { dataUrlText = it },
+                    label = { Text("课表数据地址") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    "填了就直接从这个地址拉课表 JSON，不再登录教务；清空恢复教务登录。",
+                    color = TextTertiary,
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = { state.saveDataUrl(dataUrlText) },
+                    enabled = !state.busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (state.busy) "拉取中…" else "保存并拉取") }
+            }
         }
     }
 }

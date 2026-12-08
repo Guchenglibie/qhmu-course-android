@@ -55,6 +55,21 @@ object EduApi {
     private var sessionClient: OkHttpClient? = null
     private var pendingExecution: String? = null
 
+    /** 高级设置：从课表数据地址（JSON 直链）拉取，不登录教务。 */
+    suspend fun fetchFromUrl(url: String): KBDoc = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(url.trim())
+            .header("User-Agent", UA)
+            .build()
+        val body = newClient().newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw EduException("数据地址请求失败（${response.code}）")
+            }
+            response.body?.string() ?: throw EduException("数据地址返回为空")
+        }
+        KBDoc.fromJson(body) ?: throw EduException("数据地址返回的不是课表 JSON")
+    }
+
     /** 退出登录/登录成功后丢弃会话，下次重新建。 */
     fun resetSession() {
         synchronized(sessionLock) {
