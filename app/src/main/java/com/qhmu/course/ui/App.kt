@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qhmu.course.CaptchaRequiredException
 import com.qhmu.course.EduApi
 import com.qhmu.course.EduException
 import com.qhmu.course.KBDoc
@@ -62,7 +63,30 @@ class AppState(context: Context) {
     var notice by mutableStateOf<String?>(null)
     var lastFetchEpoch by mutableStateOf(store.lastFetchEpoch)
 
+    /** 是否需要在登录卡里展示验证码输入（登录失败后置 true，成功后清除）。 */
+    var captchaRequired by mutableStateOf(false)
+    /** 验证码图片 JPEG 字节；新字节数组赋值即触发重组。 */
+    var captchaImage by mutableStateOf<ByteArray?>(null)
+    var captchaLoading by mutableStateOf(false)
+
     val loggedIn: Boolean get() = store.hasCredentials()
+
+    /** 拉/换一张验证码图片（与登录共用 EduApi 会话）。 */
+    fun refreshCaptcha() {
+        if (captchaLoading) return
+        captchaLoading = true
+        scope.launch {
+            try {
+                captchaImage = EduApi.fetchCaptcha()
+            } catch (e: EduException) {
+                errorMessage = e.message
+            } catch (e: Exception) {
+                errorMessage = "验证码图片加载失败，点击图片重试"
+            } finally {
+                captchaLoading = false
+            }
+        }
+    }
 
     /** 用保存的凭证重新登录拉取；失败保留旧数据并提示。 */
     fun refresh(silent: Boolean = false) {
@@ -83,7 +107,20 @@ class AppState(context: Context) {
                 store.lastFetchEpoch = now
                 lastFetchEpoch = now
                 errorMessage = null
+                captchaRequired = false
+                captchaImage = null
                 if (!silent) notice = "课表已更新"
+            } catch (e: CaptchaRequiredException) {
+                // 后台自动刷新不弹验证码 UI：保留旧课表，提示手动登录。
+                // 手动刷新（设置页按钮）则直接展示验证码供填写。
+                if (silent) {
+                    notice = "自动刷新需要验证码，请到设置里手动登录一次"
+                    errorMessage = "自动刷新需要验证码，已保留旧课表，请到设置里手动登录"
+                } else {
+                    captchaRequired = true
+                    errorMessage = e.message
+                    refreshCaptcha()
+                }
             } catch (e: EduException) {
                 errorMessage = if (doc != null) {
                     "刷新失败，已保留旧课表：${e.message}"
@@ -102,13 +139,13 @@ class AppState(context: Context) {
         }
     }
 
-    fun login(username: String, password: String) {
+    fun login(username: String, password: String, captcha: String? = null) {
         if (busy) return
         busy = true
         errorMessage = null
         scope.launch {
             try {
-                val fresh = EduApi.loginAndFetch(username, password)
+                val fresh = EduApi.loginAndFetch(username, password, captcha)
                 store.username = username
                 store.savePassword(password)
                 doc = fresh
@@ -116,7 +153,13 @@ class AppState(context: Context) {
                 val now = System.currentTimeMillis()
                 store.lastFetchEpoch = now
                 lastFetchEpoch = now
+                captchaRequired = false
+                captchaImage = null
                 notice = "登录成功，课表已更新"
+            } catch (e: CaptchaRequiredException) {
+                captchaRequired = true
+                errorMessage = e.message
+                refreshCaptcha()
             } catch (e: EduException) {
                 errorMessage = e.message
             } catch (e: Exception) {
@@ -129,8 +172,11 @@ class AppState(context: Context) {
 
     fun logout() {
         store.clearAll()
+        EduApi.resetSession()
         doc = null
         lastFetchEpoch = 0L
+        captchaRequired = false
+        captchaImage = null
         errorMessage = null
         notice = "已退出登录"
     }

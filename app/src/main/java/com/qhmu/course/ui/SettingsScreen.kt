@@ -1,8 +1,13 @@
 package com.qhmu.course.ui
 
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,7 +15,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -26,7 +33,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -42,6 +52,16 @@ fun SettingsScreen(state: AppState, onCheckUpdate: () -> Unit) {
     val context = LocalContext.current
     var username by remember { mutableStateOf(state.store.username) }
     var password by remember { mutableStateOf("") }
+    var captchaText by remember { mutableStateOf("") }
+    val captchaBitmap = remember(state.captchaImage) {
+        state.captchaImage?.let { bytes ->
+            try {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
 
     val versionText = remember {
         try {
@@ -88,10 +108,65 @@ fun SettingsScreen(state: AppState, onCheckUpdate: () -> Unit) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth()
             )
+            if (state.captchaRequired) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = captchaText,
+                        onValueChange = { captchaText = it },
+                        label = { Text("验证码") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    val shape = RoundedCornerShape(8.dp)
+                    Box(
+                        modifier = Modifier
+                            .width(112.dp)
+                            .height(56.dp)
+                            .clip(shape)
+                            .background(Color.White.copy(alpha = 0.92f))
+                            .clickable { state.refreshCaptcha() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bitmap = captchaBitmap
+                        when {
+                            bitmap != null -> Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = "验证码图片，点击刷新",
+                                contentScale = ContentScale.FillBounds,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            state.captchaLoading -> CircularProgressIndicator(
+                                modifier = Modifier.height(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                            else -> Text("点击获取", color = Color.DarkGray, fontSize = 13.sp)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    "看不清点图片换一张。",
+                    color = TextTertiary,
+                    fontSize = 12.sp
+                )
+            }
             Spacer(modifier = Modifier.height(12.dp))
             Button(
-                onClick = { state.login(username.trim(), password) },
-                enabled = !state.busy && username.isNotBlank() && password.isNotEmpty(),
+                onClick = {
+                    state.login(
+                        username.trim(),
+                        password,
+                        if (state.captchaRequired) captchaText.trim() else null
+                    )
+                    captchaText = ""
+                },
+                enabled = !state.busy && username.isNotBlank() && password.isNotEmpty() &&
+                    (!state.captchaRequired || captchaText.isNotBlank()),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (state.busy) {

@@ -17,7 +17,10 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 
-class EduException(message: String) : Exception(message)
+open class EduException(message: String) : Exception(message)
+
+/** 登录需要（重新）输入图片验证码。UI 收到后展示验证码输入框并刷新图片。 */
+class CaptchaRequiredException(message: String) : EduException(message)
 
 private class MemoryCookieJar : CookieJar {
     private val store = ArrayList<Cookie>()
@@ -44,6 +47,24 @@ object EduApi {
     private const val LOGIN_URL =
         "https://cas.qhmu.edu.cn/cas/login?service=https://jwxt.qhmu.edu.cn/eams/homeExt.action"
     private const val PUBLIC_KEY_URL = "https://cas.qhmu.edu.cn/cas/jwt/publicKey"
+    private const val CAPTCHA_URL = "https://cas.qhmu.edu.cn/cas/captcha.jpg"
+
+    // 验证码与登录 POST 必须共用同一会话（cookie jar）+ 同一 execution token，
+    // 所以把最近一次登录尝试的 client/token 留住，供 fetchCaptcha 复用。
+    private val sessionLock = Any()
+    private var sessionClient: OkHttpClient? = null
+    private var pendingExecution: String? = null
+
+    /** 退出登录/登录成功后丢弃会话，下次重新建。 */
+    fun resetSession() {
+        synchronized(sessionLock) {
+            sessionClient = null
+            pendingExecution = null
+        }
+    }
+
+    private fun extractExecution(html: String): String? =
+        Regex("""name="execution"\s+value="([^"]+)"""").find(html)?.groupValues?.get(1)
     private const val COURSE_TABLE_PAGE = "https://jwxt.qhmu.edu.cn/eams/courseTableForStd.action"
     private const val COURSE_TABLE_ACTION =
         "https://jwxt.qhmu.edu.cn/eams/courseTableForStd!courseTable.action"
@@ -81,15 +102,70 @@ object EduApi {
         return "__RSA__" + Base64.getEncoder().encodeToString(encrypted)
     }
 
-    /** 登录统一认证并拉取本学期课表。失败抛 EduException（中文提示）。 */
-    suspend fun loginAndFetch(username: String, password: String): KBDoc =
-        withContext(Dispatchers.IO) {
-            val client = newClient()
-
+    /**
+     * 拉取验证码图片（JPEG 字节）。复用最近一次登录尝试的会话；
+     * 若还没有会话，先打开登录页建立会话并拿到 execution token。
+     */
+    suspend fun fetchCaptcha(): ByteArray = withContext(Dispatchers.IO) {
+        val client = synchronized(sessionLock) { sessionClient } ?: newClient().also {
+            synchronized(sessionLock) { sessionClient = it }
+        }
+        if (synchronized(sessionLock) { pendingExecution } == null) {
             val (loginPage, _) = get(client, LOGIN_URL)
-            val execution = Regex("""name="execution"\s+value="([^"]+)"""")
-                .find(loginPage)?.groupValues?.get(1)
+            val execution = extractExecution(loginPage)
                 ?: throw EduException("登录页打开失败，请检查网络后重试")
+            synchronized(sessionLock) { pendingExecution = execution }
+        }
+        val request = Request.Builder()
+            .url("$CAPTCHA_URL?r=${System.currentTimeMillis()}")
+            .header("User-Agent", UA)
+            .header("Referer", LOGIN_URL)
+            .build()
+        client.newCall(request).execute().use { response ->
+            val bytes = response.body?.bytes()
+            if (!response.isSuccessful || bytes == null || bytes.isEmpty()) {
+                throw EduException("验证码图片加载失败，点击图片重试")
+            }
+            bytes
+        }
+    }
+
+    /**
+     * 登录统一认证并拉取本学期课表。失败抛 EduException（中文提示）；
+     * 需要验证码时抛 CaptchaRequiredException，UI 应展示验证码并用
+     * [fetchCaptcha] 拉图（同一会话），再带 captcha 重试。
+     */
+    suspend fun loginAndFetch(
+        username: String,
+        password: String,
+        captcha: String? = null
+    ): KBDoc =
+        withContext(Dispatchers.IO) {
+            // 带验证码重试时必须复用拉验证码图片的会话和 token，不能重开登录页。
+            val reuse = if (!captcha.isNullOrBlank()) {
+                synchronized(sessionLock) {
+                    val c = sessionClient
+                    val e = pendingExecution
+                    if (c != null && e != null) c to e else null
+                }
+            } else {
+                null
+            }
+            val client: OkHttpClient
+            val execution: String
+            if (reuse != null) {
+                client = reuse.first
+                execution = reuse.second
+            } else {
+                client = newClient()
+                val (loginPage, _) = get(client, LOGIN_URL)
+                execution = extractExecution(loginPage)
+                    ?: throw EduException("登录页打开失败，请检查网络后重试")
+                synchronized(sessionLock) {
+                    sessionClient = client
+                    pendingExecution = execution
+                }
+            }
 
             val (pem, _) = get(client, PUBLIC_KEY_URL)
             val encryptedPassword = try {
@@ -101,7 +177,7 @@ object EduApi {
             val form = FormBody.Builder()
                 .add("username", username)
                 .add("password", encryptedPassword)
-                .add("captcha", "")
+                .add("captcha", captcha?.trim() ?: "")
                 .add("currentMenu", "1")
                 .add("failN", "-1")
                 .add("mfaState", "")
@@ -115,13 +191,19 @@ object EduApi {
                 .header("User-Agent", UA)
                 .post(form)
                 .build()
-            val finalUrl = client.newCall(loginRequest).execute().use { response ->
-                response.body?.string()
-                response.request.url.toString()
-            }
+            val (loginResultPage, finalUrl) =
+                client.newCall(loginRequest).execute().use { response ->
+                    (response.body?.string() ?: "") to response.request.url.toString()
+                }
             if (finalUrl.contains("cas/login")) {
-                throw EduException("登录失败：学号或密码不对，或失败次数过多需要验证码（请先在浏览器登录一次再回来）")
+                // 保留本会话供拉验证码图片；token 可能轮换，从失败页重新提取。
+                synchronized(sessionLock) {
+                    sessionClient = client
+                    extractExecution(loginResultPage)?.let { pendingExecution = it }
+                }
+                throw captchaOrLoginError(loginResultPage, captchaSupplied = !captcha.isNullOrBlank())
             }
+            resetSession()
 
             val (tablePage, _) = get(client, COURSE_TABLE_PAGE)
             val semesterId = Regex("""semesterCalendar\(\{[^}]*value:"(\d+)"""")
@@ -175,6 +257,40 @@ object EduApi {
                 entries = entries
             )
         }
+
+    /**
+     * 登录失败页分析。验证码在失败 3 次后出现（captchaSkipN=3），
+     * 服务端计数跨会话累计，本地无法确知当前次数，所以任何登录失败都
+     * 信号 UI 展示验证码（填对验证码不影响正常登录），文案按标记区分：
+     * 验证码错误 / 明确要求验证码（isCaptchaShow、failN>=3）/ 疑似密码错误。
+     */
+    private fun captchaOrLoginError(html: String, captchaSupplied: Boolean): EduException {
+        val captchaWrong = listOf("验证码错误", "验证码不正确", "验证码输入错误")
+            .any { html.contains(it) } ||
+            Regex("""captcha[^<]{0,40}(error|错误)""", RegexOption.IGNORE_CASE).containsMatchIn(html)
+        if (captchaWrong) {
+            return CaptchaRequiredException("验证码错误，请重新输入")
+        }
+        val captchaShown = Regex("""isCaptchaShow\D{0,12}(true|1)""").containsMatchIn(html)
+        val failN = Regex("""name="failN"[^>]*value="(-?\d+)"""").find(html)
+            ?.groupValues?.get(1)?.toIntOrNull()
+            ?: Regex("""failN["']?\s*[:=]\s*["']?(-?\d+)""").find(html)
+                ?.groupValues?.get(1)?.toIntOrNull()
+        return when {
+            captchaShown || (failN != null && failN >= 3) ->
+                CaptchaRequiredException(
+                    if (captchaSupplied) {
+                        "登录失败：学号或密码不对，请输入新的验证码后重试"
+                    } else {
+                        "登录失败次数较多，请输入验证码后重试"
+                    }
+                )
+            captchaSupplied ->
+                CaptchaRequiredException("登录失败：学号或密码不对，请输入新的验证码后重试")
+            else ->
+                CaptchaRequiredException("登录失败：学号或密码不对。如已多次失败，请输入验证码后重试")
+        }
+    }
 
     private data class Person(val id: String, val name: String, val lab: Boolean)
 
