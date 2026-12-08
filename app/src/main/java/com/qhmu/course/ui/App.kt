@@ -227,7 +227,7 @@ fun App() {
                                 else Color.Transparent
                             )
                             .clickable { tab = index }
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -240,7 +240,9 @@ fun App() {
                             text = item.label,
                             color = if (selected) Color(0xFF4DA3FF) else TextPrimary,
                             fontSize = 15.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
