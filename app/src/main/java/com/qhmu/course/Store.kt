@@ -37,6 +37,10 @@ class Store(context: Context) {
 
     fun hasCredentials(): Boolean = username.isNotBlank() && savedPassword() != null
 
+    var themeName: String
+        get() = prefs.getString(KEY_THEME, "GLASS") ?: "GLASS"
+        set(value) = prefs.edit().putString(KEY_THEME, value).apply()
+
     /** 高级设置：课表数据地址（JSON 直链）。填了就走它，不登录教务。 */
     var dataUrl: String
         get() = prefs.getString(KEY_DATA_URL, "") ?: ""
@@ -55,7 +59,8 @@ class Store(context: Context) {
     }
 
     fun clearAll() {
-        prefs.edit().clear().apply()
+        val theme = themeName
+        prefs.edit().clear().putString(KEY_THEME, theme).apply()
     }
 
     companion object {
@@ -64,6 +69,7 @@ class Store(context: Context) {
         private const val KEY_PASSWORD_ENC = "password_enc"
         private const val KEY_LAST_FETCH = "last_fetch_epoch"
         private const val KEY_DATA_URL = "data_url"
+        private const val KEY_THEME = "app_theme"
         private const val SIX_HOURS_MS = 6L * 60 * 60 * 1000
     }
 }

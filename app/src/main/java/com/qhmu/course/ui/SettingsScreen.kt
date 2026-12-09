@@ -91,6 +91,8 @@ fun SettingsScreen(state: AppState, onCheckUpdate: () -> Unit) {
     ) {
         Text("设置", color = TextPrimary, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
 
+        ThemePicker(state)
+
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Text("教务登录", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(12.dp))

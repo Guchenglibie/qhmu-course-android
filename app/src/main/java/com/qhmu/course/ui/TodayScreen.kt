@@ -113,7 +113,7 @@ private fun TodayContent(doc: KBDoc, now: LocalDateTime) {
     )
 
     if (focus != null) {
-        HeroCard(focus, current != null, nowMin)
+        AppearIn(0) { HeroCard(focus, current != null, nowMin) }
     } else {
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Text(
@@ -125,8 +125,10 @@ private fun TodayContent(doc: KBDoc, now: LocalDateTime) {
         }
     }
 
-    for (c in classes) {
-        ClassRow(c, past = c.endMin <= nowMin, isCurrent = current == c)
+    classes.forEachIndexed { i, c ->
+        AppearIn(i + 1) {
+            ClassRow(c, past = c.endMin <= nowMin, isCurrent = current == c)
+        }
     }
 }
 

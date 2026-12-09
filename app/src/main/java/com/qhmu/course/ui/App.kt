@@ -55,6 +55,19 @@ import kotlinx.coroutines.launch
 
 class AppState(context: Context) {
     val store = Store(context)
+
+    init {
+        ThemeState.theme = try {
+            AppTheme.valueOf(store.themeName)
+        } catch (e: Exception) {
+            AppTheme.GLASS
+        }
+    }
+
+    fun setTheme(theme: AppTheme) {
+        ThemeState.theme = theme
+        store.themeName = theme.name
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     var doc by mutableStateOf<KBDoc?>(store.cachedDoc)
@@ -237,8 +250,16 @@ fun App() {
             Column(modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier.weight(1f)) {
                     when (tab) {
-                        0 -> TodayScreen(state) { tab = 2 }
-                        1 -> WeekScreen(state)
+                        0 -> if (ThemeState.isGlass) {
+                            TodayScreen(state) { tab = 2 }
+                        } else {
+                            ThemedTodayScreen(state) { tab = 2 }
+                        }
+                        1 -> if (ThemeState.isGlass) {
+                            WeekScreen(state)
+                        } else {
+                            ThemedWeekScreen(state)
+                        }
                         else -> SettingsScreen(
                             state = state,
                             onCheckUpdate = {
@@ -273,8 +294,16 @@ fun App() {
                     .fillMaxWidth()
                     .padding(horizontal = 28.dp, vertical = 18.dp)
                     .clip(pillShape)
-                    .background(Color.White.copy(alpha = 0.10f))
-                    .border(1.dp, Color.White.copy(alpha = 0.20f), pillShape)
+                    .background(
+                        if (ThemeState.isGlass) Color.White.copy(alpha = 0.10f)
+                        else ThemeState.pal.text.copy(alpha = 0.08f)
+                    )
+                    .border(
+                        1.dp,
+                        if (ThemeState.isGlass) Color.White.copy(alpha = 0.20f)
+                        else ThemeState.pal.text.copy(alpha = 0.10f),
+                        pillShape
+                    )
                     .padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -285,10 +314,13 @@ fun App() {
                             .weight(1f)
                             .clip(pillShape)
                             .background(
-                                if (selected) Color.White.copy(alpha = 0.20f)
-                                else Color.Transparent
+                                when {
+                                    !selected -> Color.Transparent
+                                    ThemeState.isGlass -> Color.White.copy(alpha = 0.20f)
+                                    else -> ThemeState.pal.tabOnBg
+                                }
                             )
-                            .clickable { tab = index }
+                            .pressable { tab = index }
                             .padding(horizontal = 8.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
@@ -296,12 +328,20 @@ fun App() {
                         Icon(
                             imageVector = item.icon,
                             contentDescription = item.label,
-                            tint = if (selected) Color(0xFF4DA3FF) else TextPrimary
+                            tint = when {
+                                !selected -> TextPrimary
+                                ThemeState.isGlass -> Color(0xFF4DA3FF)
+                                else -> ThemeState.pal.tabOnFg
+                            }
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = item.label,
-                            color = if (selected) Color(0xFF4DA3FF) else TextPrimary,
+                            color = when {
+                                !selected -> TextPrimary
+                                ThemeState.isGlass -> Color(0xFF4DA3FF)
+                                else -> ThemeState.pal.tabOnFg
+                            },
                             fontSize = 15.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                             maxLines = 1,
