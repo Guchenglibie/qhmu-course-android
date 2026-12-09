@@ -208,6 +208,65 @@ fun SettingsScreen(state: AppState, onCheckUpdate: () -> Unit) {
             StatusRow("课程条目", doc?.let { "${it.entries.size} 条" } ?: "—")
             StatusRow("登录状态", if (state.loggedIn) "已保存凭证" else "未登录")
             Spacer(modifier = Modifier.height(12.dp))
+            Text("切换学期", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(6.dp))
+            when {
+                state.dataUrl.isNotBlank() -> Text(
+                    "数据地址模式只有一个学期；清空高级设置里的数据地址并用教务登录后可切换学期。",
+                    color = TextTertiary,
+                    fontSize = 12.sp
+                )
+                state.semesters.isEmpty() -> Text(
+                    "登录并拉取一次课表后，这里会出现学期列表。",
+                    color = TextTertiary,
+                    fontSize = 12.sp
+                )
+                else -> {
+                    state.semesters.take(10).forEach { semester ->
+                        val isSelected = semester.id == state.selectedSemesterId ||
+                            (state.selectedSemesterId == 0 &&
+                                semester.id == state.currentSemesterId)
+                        val isCurrent = semester.id == state.currentSemesterId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSelected) Color.White.copy(alpha = 0.14f)
+                                    else Color.Transparent
+                                )
+                                .clickable(enabled = !state.busy) {
+                                    state.switchSemester(semester)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                semester.displayLabel,
+                                color = TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold
+                                else FontWeight.Normal
+                            )
+                            Spacer(modifier = Modifier.weight(1f))
+                            if (isCurrent) {
+                                Text("当前学期", color = TextSecondary, fontSize = 12.sp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            if (isSelected) {
+                                Text("已选中", color = Color(0xFF4DA3FF), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "点选即切换：按所选学期拉课表和校历，各学期缓存分开保存。",
+                        color = TextTertiary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
             Button(
                 onClick = { state.refresh() },
                 enabled = !state.busy && (state.loggedIn || state.dataUrl.isNotBlank()),

@@ -22,6 +22,13 @@ open class EduException(message: String) : Exception(message)
 /** 登录需要（重新）输入图片验证码。UI 收到后展示验证码输入框并刷新图片。 */
 class CaptchaRequiredException(message: String) : EduException(message)
 
+/** 一次登录拉取的结果：课表 + 学期列表 + 教务当前学期 id。 */
+data class FetchResult(
+    val doc: KBDoc,
+    val semesters: List<SemesterInfo>,
+    val currentSemesterId: Int
+)
+
 private class MemoryCookieJar : CookieJar {
     private val store = ArrayList<Cookie>()
 
@@ -83,6 +90,11 @@ object EduApi {
     private const val COURSE_TABLE_PAGE = "https://jwxt.qhmu.edu.cn/eams/courseTableForStd.action"
     private const val COURSE_TABLE_ACTION =
         "https://jwxt.qhmu.edu.cn/eams/courseTableForStd!courseTable.action"
+
+    // 学期列表接口（2026-12-09 实测）：返回 JS 风格对象，
+    // semesters:{y13:[{id:322,schoolYear:"2026-2027",name:"1"}, …]}
+    private const val SEMESTER_LIST_URL =
+        "https://jwxt.qhmu.edu.cn/eams/dataQuery.action?dataType=semesterCalendar"
 
     private fun newClient(): OkHttpClient = OkHttpClient.Builder()
         .cookieJar(MemoryCookieJar())
@@ -146,15 +158,18 @@ object EduApi {
     }
 
     /**
-     * 登录统一认证并拉取本学期课表。失败抛 EduException（中文提示）；
-     * 需要验证码时抛 CaptchaRequiredException，UI 应展示验证码并用
-     * [fetchCaptcha] 拉图（同一会话），再带 captcha 重试。
+     * 登录统一认证并拉取课表。[semesterId] 为空时拉教务当前学期，
+     * 否则按所选学期拉（校历随学期切换）。同一次登录顺带刷新学期列表。
+     * 失败抛 EduException（中文提示）；需要验证码时抛
+     * CaptchaRequiredException，UI 应展示验证码并用 [fetchCaptcha]
+     * 拉图（同一会话），再带 captcha 重试。
      */
     suspend fun loginAndFetch(
         username: String,
         password: String,
-        captcha: String? = null
-    ): KBDoc =
+        captcha: String? = null,
+        semesterId: Int? = null
+    ): FetchResult =
         withContext(Dispatchers.IO) {
             // 带验证码重试时必须复用拉验证码图片的会话和 token，不能重开登录页。
             val reuse = if (!captcha.isNullOrBlank()) {
@@ -221,33 +236,28 @@ object EduApi {
             resetSession()
 
             val (tablePage, _) = get(client, COURSE_TABLE_PAGE)
-            val semesterId = Regex("""semesterCalendar\(\{[^}]*value:"(\d+)"""")
-                .find(tablePage)?.groupValues?.get(1)
+            val currentSemesterId = Regex("""semesterCalendar\(\{[^}]*value:"(\d+)"""")
+                .find(tablePage)?.groupValues?.get(1)?.toIntOrNull()
                 ?: throw EduException("没找到学期信息，教务系统可能改版了")
             val ids = Regex("""addInput\(form,"ids","(\d+)"\)""")
                 .find(tablePage)?.groupValues?.get(1)
                 ?: throw EduException("没找到学生信息，教务系统可能改版了")
+            val targetSemesterId = semesterId ?: currentSemesterId
 
+            // 校历紧跟课表页之后拉（与服务器抓取脚本同顺序，已实测可用），
+            // 学期列表放最后拉，互不干扰。
             val (calendarPage, _) = get(
                 client,
-                "https://jwxt.qhmu.edu.cn/eams/schoolCalendar!search.action?semester.id=$semesterId"
+                "https://jwxt.qhmu.edu.cn/eams/schoolCalendar!search.action" +
+                    "?semester.id=$targetSemesterId"
             )
-            val semesterMatch = Regex("""(\d{4}-\d{4})\s+(\d)\s*</td>""").find(calendarPage)
-            val semester = semesterMatch?.let {
-                "${it.groupValues[1]}-${it.groupValues[2]}"
-            }
-            val datesMatch = Regex(
-                """([A-Z][a-z]{2} \d{1,2}, \d{4})~([A-Z][a-z]{2} \d{1,2}, \d{4})\s*\((\d+)\)"""
-            ).find(calendarPage) ?: throw EduException("没找到校历信息，教务系统可能改版了")
-            val dateFormat = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
-            val startDate = LocalDate.parse(datesMatch.groupValues[1], dateFormat)
-            val totalWeeks = datesMatch.groupValues[3].toIntOrNull() ?: 20
+            val calendar = parseCalendar(calendarPage)
 
             val tableForm = FormBody.Builder()
                 .add("ignoreHead", "1")
                 .add("setting.kind", "std")
                 .add("startWeek", "")
-                .add("semester.id", semesterId)
+                .add("semester.id", targetSemesterId.toString())
                 .add("ids", ids)
                 .build()
             val tableRequest = Request.Builder()
@@ -262,16 +272,95 @@ object EduApi {
 
             val entries = parseTimetable(tableHtml)
             if (entries.isEmpty()) {
-                throw EduException("课表是空的，可能本学期还没排课")
+                throw EduException(
+                    if (targetSemesterId == currentSemesterId) {
+                        "课表是空的，可能本学期还没排课"
+                    } else {
+                        "该学期还没有排课，可能还没公布，已保留当前课表"
+                    }
+                )
             }
-            KBDoc(
-                semester = semester,
-                week1Monday = startDate.toString(),
-                totalWeeks = totalWeeks,
-                fetched = LocalDate.now(ShanghaiZone).toString(),
-                entries = entries
+            if (calendar == null) {
+                throw EduException("没找到该学期的校历，可能还没公布，已保留当前课表")
+            }
+
+            // 学期列表：拉不到不影响课表本身，返回空列表由上层保留旧缓存。
+            val semesters = try {
+                val (listPage, _) = get(client, SEMESTER_LIST_URL)
+                parseSemesterList(listPage)
+            } catch (e: Exception) {
+                emptyList()
+            }
+            val semesterLabel = semesters.firstOrNull { it.id == targetSemesterId }?.label
+                ?: calendar.first
+
+            FetchResult(
+                doc = KBDoc(
+                    semester = semesterLabel,
+                    week1Monday = calendar.second.toString(),
+                    totalWeeks = calendar.third,
+                    fetched = LocalDate.now(ShanghaiZone).toString(),
+                    entries = entries,
+                    semesterId = targetSemesterId
+                ),
+                semesters = semesters,
+                currentSemesterId = currentSemesterId
             )
         }
+
+    /** 解析 dataQuery 学期列表：{id:322,schoolYear:"2026-2027",name:"1"} */
+    private fun parseSemesterList(text: String): List<SemesterInfo> =
+        Regex("""\{id:(\d+),schoolYear:"(\d{4}-\d{4})",name:"(\d+)"\}""")
+            .findAll(text)
+            .mapNotNull { m ->
+                m.groupValues[1].toIntOrNull()?.let { id ->
+                    SemesterInfo(id, m.groupValues[2], m.groupValues[3])
+                }
+            }
+            .distinctBy { it.id }
+            .sortedByDescending { it.id }
+            .toList()
+
+    /**
+     * 解析校历页：返回 (学期标签?, 第1周周一, 总周数)。
+     * 主格式（已实测）：<td>2026-2027 1</td> … Aug 31, 2026~Jan 15, 2027 (20)
+     * 另兼容 ISO 日期写法，解析不到返回 null。
+     */
+    private fun parseCalendar(html: String): Triple<String?, LocalDate, Int>? {
+        val label = Regex("""(\d{4}-\d{4})\s+(\d)\s*</td>""").find(html)?.let {
+            "${it.groupValues[1]}-${it.groupValues[2]}"
+        }
+        val en = Regex(
+            """([A-Z][a-z]{2} \d{1,2}, \d{4})~([A-Z][a-z]{2} \d{1,2}, \d{4})\s*\((\d+)\)"""
+        ).find(html)
+        if (en != null) {
+            return try {
+                val fmt = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+                Triple(
+                    label,
+                    LocalDate.parse(en.groupValues[1], fmt),
+                    en.groupValues[3].toIntOrNull() ?: 20
+                )
+            } catch (e: Exception) {
+                null
+            }
+        }
+        val iso = Regex(
+            """(\d{4}-\d{2}-\d{2})\s*[~至]\s*(\d{4}-\d{2}-\d{2})\s*[（(](\d+)[）)]"""
+        ).find(html)
+        if (iso != null) {
+            return try {
+                Triple(
+                    label,
+                    LocalDate.parse(iso.groupValues[1]),
+                    iso.groupValues[3].toIntOrNull() ?: 20
+                )
+            } catch (e: Exception) {
+                null
+            }
+        }
+        return null
+    }
 
     /**
      * 登录失败页分析。验证码在失败 3 次后出现（captchaSkipN=3），

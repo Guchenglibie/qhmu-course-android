@@ -44,7 +44,9 @@ import androidx.compose.ui.unit.sp
 import com.qhmu.course.CaptchaRequiredException
 import com.qhmu.course.EduApi
 import com.qhmu.course.EduException
+import com.qhmu.course.FetchResult
 import com.qhmu.course.KBDoc
+import com.qhmu.course.SemesterInfo
 import com.qhmu.course.Store
 import com.qhmu.course.Update
 import com.qhmu.course.UpdateInfo
@@ -83,6 +85,79 @@ class AppState(context: Context) {
     var captchaLoading by mutableStateOf(false)
 
     val loggedIn: Boolean get() = store.hasCredentials()
+
+    /** 学期列表（最近的在前）；登录拉取后更新，平时用缓存。 */
+    var semesters by mutableStateOf<List<SemesterInfo>>(store.semesterList)
+    /** 当前展示的学期 id；0 表示跟随教务当前学期。 */
+    var selectedSemesterId by mutableStateOf(store.selectedSemesterId)
+    /** 教务认定的当前学期 id；0 表示未知。 */
+    var currentSemesterId by mutableStateOf(store.currentSemesterId)
+
+    /** 把一次登录拉取的结果落到状态与缓存。 */
+    private fun applyResult(result: FetchResult) {
+        doc = result.doc
+        store.saveDoc(result.doc)
+        result.doc.semesterId?.let {
+            selectedSemesterId = it
+            store.selectedSemesterId = it
+        }
+        if (result.semesters.isNotEmpty()) {
+            semesters = result.semesters
+            store.semesterList = result.semesters
+        }
+        if (result.currentSemesterId > 0) {
+            currentSemesterId = result.currentSemesterId
+            store.currentSemesterId = result.currentSemesterId
+        }
+        val now = System.currentTimeMillis()
+        store.lastFetchEpoch = now
+        lastFetchEpoch = now
+        errorMessage = null
+        captchaRequired = false
+        captchaImage = null
+    }
+
+    /**
+     * 切换学期：有该学期缓存先立刻显示，再用保存的凭证登录拉最新。
+     * 数据地址模式下只有一个学期的 JSON，不支持切换。
+     */
+    fun switchSemester(semester: SemesterInfo) {
+        if (busy) return
+        if (dataUrl.isNotBlank()) {
+            errorMessage = "数据地址模式只有一个学期，切换学期请清空数据地址后用教务登录"
+            return
+        }
+        if (semester.id == selectedSemesterId && doc?.semesterId == semester.id) return
+        store.docForSemester(semester.id)?.let { cached ->
+            doc = cached
+            selectedSemesterId = semester.id
+            store.selectedSemesterId = semester.id
+        }
+        val username = store.username
+        val password = store.savedPassword()
+        if (username.isBlank() || password == null) {
+            errorMessage = "还没有保存登录信息，请先在设置里登录"
+            return
+        }
+        busy = true
+        scope.launch {
+            try {
+                val result = EduApi.loginAndFetch(username, password, null, semester.id)
+                applyResult(result)
+                notice = "已切换到 ${semester.displayLabel}"
+            } catch (e: CaptchaRequiredException) {
+                captchaRequired = true
+                errorMessage = "切换学期需要验证码，请在上方登录卡里填验证码登录一次"
+                refreshCaptcha()
+            } catch (e: EduException) {
+                errorMessage = e.message
+            } catch (e: Exception) {
+                errorMessage = "切换失败，请检查网络后重试"
+            } finally {
+                busy = false
+            }
+        }
+    }
 
     /** 高级设置里填的课表数据地址；非空时刷新走它，不登录教务。 */
     var dataUrl by mutableStateOf(store.dataUrl)
@@ -123,19 +198,26 @@ class AppState(context: Context) {
         busy = true
         scope.launch {
             try {
-                val fresh = if (url.isNotBlank()) {
-                    EduApi.fetchFromUrl(url)
+                if (url.isNotBlank()) {
+                    val fresh = EduApi.fetchFromUrl(url)
+                    doc = fresh
+                    store.saveDoc(fresh)
+                    fresh.semesterId?.let {
+                        selectedSemesterId = it
+                        store.selectedSemesterId = it
+                        currentSemesterId = it
+                        store.currentSemesterId = it
+                    }
+                    val now = System.currentTimeMillis()
+                    store.lastFetchEpoch = now
+                    lastFetchEpoch = now
+                    errorMessage = null
+                    captchaRequired = false
+                    captchaImage = null
                 } else {
-                    EduApi.loginAndFetch(username, password!!)
+                    val target = selectedSemesterId.takeIf { it > 0 }
+                    applyResult(EduApi.loginAndFetch(username, password!!, null, target))
                 }
-                doc = fresh
-                store.cachedDoc = fresh
-                val now = System.currentTimeMillis()
-                store.lastFetchEpoch = now
-                lastFetchEpoch = now
-                errorMessage = null
-                captchaRequired = false
-                captchaImage = null
                 if (!silent) notice = "课表已更新"
             } catch (e: CaptchaRequiredException) {
                 // 后台自动刷新不弹验证码 UI：保留旧课表，提示手动登录。
@@ -172,16 +254,11 @@ class AppState(context: Context) {
         errorMessage = null
         scope.launch {
             try {
-                val fresh = EduApi.loginAndFetch(username, password, captcha)
+                val target = selectedSemesterId.takeIf { it > 0 }
+                val result = EduApi.loginAndFetch(username, password, captcha, target)
                 store.username = username
                 store.savePassword(password)
-                doc = fresh
-                store.cachedDoc = fresh
-                val now = System.currentTimeMillis()
-                store.lastFetchEpoch = now
-                lastFetchEpoch = now
-                captchaRequired = false
-                captchaImage = null
+                applyResult(result)
                 notice = "登录成功，课表已更新"
             } catch (e: CaptchaRequiredException) {
                 captchaRequired = true
@@ -201,6 +278,10 @@ class AppState(context: Context) {
         store.clearAll()
         EduApi.resetSession()
         doc = null
+        semesters = emptyList()
+        selectedSemesterId = 0
+        currentSemesterId = 0
+        dataUrl = ""
         lastFetchEpoch = 0L
         captchaRequired = false
         captchaImage = null

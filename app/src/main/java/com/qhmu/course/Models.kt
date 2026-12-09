@@ -46,16 +46,58 @@ data class KBEntry(
             .trim()
 }
 
+/** 教务学期列表里的一项，如 id=322、2026-2027 学年第 1 学期。 */
+data class SemesterInfo(
+    val id: Int,
+    val schoolYear: String, // 如 2026-2027
+    val term: String // 1 / 2
+) {
+    val label: String get() = "$schoolYear-$term"
+    val displayLabel: String get() = "$schoolYear 学年第 $term 学期"
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("school_year", schoolYear)
+        .put("term", term)
+
+    companion object {
+        fun fromJson(o: JSONObject): SemesterInfo? = try {
+            SemesterInfo(
+                id = o.getInt("id"),
+                schoolYear = o.getString("school_year"),
+                term = o.getString("term")
+            )
+        } catch (e: Exception) {
+            null
+        }
+
+        fun listToJson(list: List<SemesterInfo>): String =
+            JSONArray(list.map { it.toJson() }).toString()
+
+        fun listFromJson(text: String?): List<SemesterInfo> {
+            if (text.isNullOrBlank()) return emptyList()
+            return try {
+                val arr = JSONArray(text)
+                (0 until arr.length()).mapNotNull { fromJson(arr.getJSONObject(it)) }
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
+    }
+}
+
 data class KBDoc(
     val semester: String?,
     val week1Monday: String, // ISO yyyy-MM-dd
     val totalWeeks: Int,
     val fetched: String?,
-    val entries: List<KBEntry>
+    val entries: List<KBEntry>,
+    val semesterId: Int? = null
 ) {
     fun toJson(): String {
         val root = JSONObject()
         root.put("semester", semester ?: JSONObject.NULL)
+        root.put("semester_id", semesterId ?: JSONObject.NULL)
         root.put("week1_monday", week1Monday)
         root.put("total_weeks", totalWeeks)
         root.put("fetched", fetched ?: JSONObject.NULL)
@@ -99,7 +141,9 @@ data class KBDoc(
                 week1Monday = root.getString("week1_monday"),
                 totalWeeks = root.optInt("total_weeks", 20),
                 fetched = if (root.isNull("fetched")) null else root.optString("fetched"),
-                entries = entries
+                entries = entries,
+                semesterId = if (root.isNull("semester_id")) null
+                else root.optInt("semester_id").takeIf { it > 0 }
             )
         } catch (e: Exception) {
             null

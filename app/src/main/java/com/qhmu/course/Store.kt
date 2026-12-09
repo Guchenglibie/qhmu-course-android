@@ -10,14 +10,53 @@ class Store(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("qhmu", Context.MODE_PRIVATE)
 
+    /** 当前展示学期（用户在设置里选的）；0 表示还没选过，跟随教务当前学期。 */
+    var selectedSemesterId: Int
+        get() = prefs.getInt(KEY_SELECTED_SEMESTER, 0)
+        set(value) = prefs.edit().putInt(KEY_SELECTED_SEMESTER, value).apply()
+
+    /** 教务系统认定的当前学期 id（每次登录从课表页读到）；0 表示未知。 */
+    var currentSemesterId: Int
+        get() = prefs.getInt(KEY_CURRENT_SEMESTER, 0)
+        set(value) = prefs.edit().putInt(KEY_CURRENT_SEMESTER, value).apply()
+
+    /** 缓存的学期列表（登录后从 dataQuery 接口拉取）。 */
+    var semesterList: List<SemesterInfo>
+        get() = SemesterInfo.listFromJson(prefs.getString(KEY_SEMESTER_LIST, null))
+        set(value) = prefs.edit()
+            .putString(KEY_SEMESTER_LIST, SemesterInfo.listToJson(value)).apply()
+
+    /**
+     * 当前展示的课表：优先取所选学期的分学期缓存；
+     * 没有分学期缓存时回退到旧版单缓存（升级前的 kb_json）。
+     */
     var cachedDoc: KBDoc?
-        get() = prefs.getString(KEY_DOC, null)?.let { KBDoc.fromJson(it) }
+        get() {
+            val selected = selectedSemesterId
+            if (selected > 0) {
+                docForSemester(selected)?.let { return it }
+            }
+            return prefs.getString(KEY_DOC, null)?.let { KBDoc.fromJson(it) }
+        }
         set(value) {
-            prefs.edit().apply {
-                if (value == null) remove(KEY_DOC) else putString(KEY_DOC, value.toJson())
-                apply()
+            if (value == null) {
+                prefs.edit().remove(KEY_DOC).apply()
+            } else {
+                saveDoc(value)
             }
         }
+
+    fun docForSemester(semesterId: Int): KBDoc? =
+        prefs.getString(KEY_DOC_PREFIX + semesterId, null)?.let { KBDoc.fromJson(it) }
+
+    /** 按学期分开缓存，切换学期不互相覆盖；同时更新旧版单缓存作兜底。 */
+    fun saveDoc(doc: KBDoc) {
+        prefs.edit().apply {
+            putString(KEY_DOC, doc.toJson())
+            doc.semesterId?.let { putString(KEY_DOC_PREFIX + it, doc.toJson()) }
+            apply()
+        }
+    }
 
     var username: String
         get() = prefs.getString(KEY_USERNAME, "") ?: ""
@@ -65,6 +104,10 @@ class Store(context: Context) {
 
     companion object {
         private const val KEY_DOC = "kb_json"
+        private const val KEY_DOC_PREFIX = "kb_json_sem_"
+        private const val KEY_SELECTED_SEMESTER = "selected_semester_id"
+        private const val KEY_CURRENT_SEMESTER = "current_semester_id"
+        private const val KEY_SEMESTER_LIST = "semester_list"
         private const val KEY_USERNAME = "username"
         private const val KEY_PASSWORD_ENC = "password_enc"
         private const val KEY_LAST_FETCH = "last_fetch_epoch"
