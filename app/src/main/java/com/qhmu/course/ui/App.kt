@@ -270,6 +270,7 @@ fun App() {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
                     .padding(horizontal = 28.dp, vertical = 18.dp)
                     .clip(pillShape)
                     .background(Color.White.copy(alpha = 0.10f))
@@ -281,14 +282,16 @@ fun App() {
                     val selected = tab == index
                     Row(
                         modifier = Modifier
+                            .weight(1f)
                             .clip(pillShape)
                             .background(
                                 if (selected) Color.White.copy(alpha = 0.20f)
                                 else Color.Transparent
                             )
                             .clickable { tab = index }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
                             imageVector = item.icon,
