@@ -59,10 +59,8 @@ import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 
 /** 按压回弹：按下去缩小 0.97，松手弹簧回弹（一个组件一个动词：按）。 */
-fun Modifier.pressable(onClick: () -> Unit): Modifier = composedPressable(onClick)
-
 @Composable
-private fun Modifier.composedPressable(onClick: () -> Unit): Modifier {
+fun Modifier.pressable(onClick: () -> Unit): Modifier {
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.97f else 1f,
